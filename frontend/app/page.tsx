@@ -2,14 +2,22 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import AdminPanel from "@/components/AdminPanel";
-import { API_BASE_URL, CartItem, Order, Product, formatRupiah } from "@/types/minishop";
+import {
+  API_BASE_URL,
+  CartItem,
+  DEFAULT_PRODUCTS,
+  Order,
+  Product,
+  formatRupiah,
+} from "@/types/minishop";
 
 const CART_KEY = "minishop_cellin_cart";
 
 export default function MiniShopPage() {
   const [view, setView] = useState<"catalog" | "admin">("catalog");
 
-  const [products, setProducts] = useState<Product[]>([]);
+  const [products, setProducts] = useState<Product[]>(DEFAULT_PRODUCTS);
+  const [isFallbackMode, setIsFallbackMode] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [keyword, setKeyword] = useState("");
   const [category, setCategory] = useState("Semua");
@@ -43,6 +51,20 @@ export default function MiniShopPage() {
     localStorage.setItem(CART_KEY, JSON.stringify(cart));
   }, [cart, isCartReady]);
 
+  const filterLocalProducts = useCallback(
+    (source: Product[]) => {
+      return source.filter((item) => {
+        const matchKeyword =
+          !keyword.trim() ||
+          item.name.toLowerCase().includes(keyword.trim().toLowerCase());
+        const matchCategory =
+          category === "Semua" || item.category === category;
+        return matchKeyword && matchCategory;
+      });
+    },
+    [keyword, category]
+  );
+
   const loadProducts = useCallback(async () => {
     setIsLoading(true);
     try {
@@ -51,8 +73,11 @@ export default function MiniShopPage() {
       if (category !== "Semua") query.set("category", category);
 
       const response = await fetch(`${API_BASE_URL}/products?${query.toString()}`);
+      if (!response.ok) throw new Error("API unavailable");
+
       const payload = await response.json();
       const items: Product[] = payload.data ?? [];
+      setIsFallbackMode(false);
       setProducts(items);
 
       setCart((current) =>
@@ -67,12 +92,16 @@ export default function MiniShopPage() {
           })
           .filter((entry) => entry.quantity > 0)
       );
-    } catch (error) {
-      console.error("Failed to load products:", error);
+    } catch {
+      setIsFallbackMode(true);
+      setProducts((prev) => {
+        const base = prev.length > 0 ? prev : DEFAULT_PRODUCTS;
+        return filterLocalProducts(base);
+      });
     } finally {
       setIsLoading(false);
     }
-  }, [keyword, category]);
+  }, [keyword, category, filterLocalProducts]);
 
   useEffect(() => {
     const debounce = setTimeout(loadProducts, 200);
@@ -80,14 +109,21 @@ export default function MiniShopPage() {
   }, [loadProducts]);
 
   const categoryList = useMemo(() => {
-    const defaults = ["Semua", "Nasi Box", "Healthy Menu", "Paket Rapat", "Prasmanan", "Snack & Dimsum"];
-    for (const item of products) {
+    const defaults = [
+      "Semua",
+      "Nasi Box",
+      "Healthy Menu",
+      "Paket Rapat",
+      "Prasmanan",
+      "Snack & Dimsum",
+    ];
+    for (const item of DEFAULT_PRODUCTS) {
       if (!defaults.includes(item.category)) {
         defaults.push(item.category);
       }
     }
     return defaults;
-  }, [products]);
+  }, []);
 
   const handleAddToCart = (product: Product) => {
     if (product.stock <= 0) return;
@@ -144,6 +180,42 @@ export default function MiniShopPage() {
     setIsSubmittingOrder(true);
     setErrorMessage(null);
 
+    if (isFallbackMode) {
+      const simulatedOrder: Order = {
+        id: Date.now(),
+        order_code: `INV-CELLIN-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${Math.floor(1000 + Math.random() * 9000)}`,
+        customer_name: customerName,
+        customer_phone: customerPhone || null,
+        notes: orderNotes || null,
+        total_amount: totalAmount,
+        status: "completed",
+        created_at: new Date().toISOString(),
+        items: cart.map((entry, idx) => ({
+          id: idx + 1,
+          product_id: entry.product.id,
+          quantity: entry.quantity,
+          unit_price: entry.product.price,
+          subtotal: entry.product.price * entry.quantity,
+          product: entry.product,
+        })),
+      };
+
+      setProducts((prev) =>
+        prev.map((p) => {
+          const ordered = cart.find((c) => c.product.id === p.id);
+          return ordered ? { ...p, stock: Math.max(0, p.stock - ordered.quantity) } : p;
+        })
+      );
+      setReceipt(simulatedOrder);
+      setCart([]);
+      localStorage.removeItem(CART_KEY);
+      setCustomerName("");
+      setCustomerPhone("");
+      setOrderNotes("");
+      setIsSubmittingOrder(false);
+      return;
+    }
+
     try {
       const response = await fetch(`${API_BASE_URL}/checkout`, {
         method: "POST",
@@ -187,12 +259,9 @@ export default function MiniShopPage() {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-6">
           <div className="flex items-center gap-3">
             <img
-              src="/images/logo.png"
+              src="/images/Fried_Rice.jpg"
               alt="Cellin's Catering"
               className="h-10 w-10 rounded-full border border-amber-200 object-cover"
-              onError={(e) => {
-                (e.currentTarget as HTMLImageElement).style.display = "none";
-              }}
             />
             <div>
               <h1 className="text-lg font-extrabold tracking-tight text-stone-900">
@@ -246,7 +315,20 @@ export default function MiniShopPage() {
                   {categoryList.map((cat) => (
                     <button
                       key={cat}
-                      onClick={() => setCategory(cat)}
+                      onClick={() => {
+                        setCategory(cat);
+                        if (isFallbackMode) {
+                          setProducts(
+                            DEFAULT_PRODUCTS.filter((p) => {
+                              const matchCat = cat === "Semua" || p.category === cat;
+                              const matchKey =
+                                !keyword.trim() ||
+                                p.name.toLowerCase().includes(keyword.trim().toLowerCase());
+                              return matchCat && matchKey;
+                            })
+                          );
+                        }
+                      }}
                       className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                         category === cat
                           ? "bg-amber-600 text-white"
